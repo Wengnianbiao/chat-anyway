@@ -1,6 +1,7 @@
 import MarkdownIt from 'markdown-it';
 import { defaultModel, streamReply } from './deepseek.js';
 import { appearances, id, loadState, mentionedMembers, newRoom, saveState, suggestions } from './state.js';
+import { exportBackup, importBackup, readDraft, writeDraft } from './storage.js';
 import { avatar, escape, icon, iconButton } from './ui.js';
 import './style.css';
 
@@ -19,8 +20,8 @@ const localConnection = config ? JSON.parse(config.textContent) : { key: '', mod
 config?.remove();
 let connection = localConnection;
 let verified = false;
-const state = loadState();
-const drafts = new Map();
+let storageFailed = false;
+const state = loadState(() => { storageFailed = true; });
 const errors = new Map();
 let job = null;
 let floatingToast;
@@ -40,10 +41,11 @@ app.innerHTML = `
     <nav id="rooms"></nav>
     <div class="sidebar-bottom">
       <button type="button" class="connection" id="connection" data-action="connection"></button>
-      <div class="profile">
-        ${avatar('me')}
-        <div><strong>我</strong><small>聊天记录保存在本地</small></div>
-      </div>
+      <button type="button" class="connection profile" data-action="local-data">
+        <span class="connection-icon">${icon('database')}</span>
+        <span class="connection-info"><strong>本地数据</strong><small id="storage-status">${storageFailed ? '本地保存不可用' : '备份与恢复'}</small></span>
+        ${icon('chevronRight')}
+      </button>
     </div>
   </aside>
 
@@ -109,8 +111,28 @@ const room = () => state.rooms.find(group => group.id === state.activeId);
 function persist() {
   try {
     saveState(state);
+    return true;
   } catch {
-    toast('浏览器存储不可用，本次更改只能在当前页面使用。');
+    showStorageError();
+    return false;
+  }
+}
+
+function showStorageError() {
+  if (!storageFailed) toast('浏览器未能保存，请从「本地数据」导出备份。');
+  storageFailed = true;
+  $('#storage-status').textContent = '本地保存不可用';
+  const note = $('#storage-note');
+  if (note) note.textContent = '当前浏览器未能保存数据。离开前可导出备份。';
+  const draftNote = $('#role-draft-note');
+  if (draftNote) draftNote.textContent = '当前浏览器未能保存草稿。离开前可从「本地数据」导出。';
+}
+
+function persistDraft(roomId, roleId, value) {
+  try {
+    writeDraft(roomId, roleId, value);
+  } catch {
+    showStorageError();
   }
 }
 
@@ -287,9 +309,9 @@ function renderWorkspace() {
   renderError();
 }
 
-function setDraft(text) {
+function setDraft(text, save = true) {
   draft.value = text;
-  drafts.set(room().id, text);
+  if (save) persistDraft(room().id, null, text || null);
   resizeDraft();
   updateControls();
 }
@@ -330,7 +352,7 @@ function insertMention(member) {
 }
 
 function inputChanged() {
-  drafts.set(room().id, draft.value);
+  persistDraft(room().id, null, draft.value || null);
   resizeDraft();
   updateControls();
   const before = draft.value.slice(0, draft.selectionStart);
@@ -349,18 +371,20 @@ function setDrawer(next) {
 }
 
 function switchRoom(roomId) {
+  let saved = true;
   if (roomId !== state.activeId) {
     stopJob();
     state.activeId = roomId;
-    persist();
+    saved = persist();
     closeMentions();
-    setDraft(drafts.get(roomId) ?? '');
+    setDraft(readDraft(roomId) ?? '', false);
     renderWorkspace();
   }
   setDrawer('');
+  return saved;
 }
 
-function openDialog(title, fields, { submit = '保存', onSubmit, danger = false } = {}) {
+function openDialog(title, fields, { submit = '保存', cancel = '取消', onSubmit, danger = false } = {}) {
   if (dialog.open) dialog.close();
   dialog.innerHTML = `
     <form class="dialog-form">
@@ -368,8 +392,8 @@ function openDialog(title, fields, { submit = '保存', onSubmit, danger = false
       <div class="dialog-fields">${fields}</div>
       <p class="form-error" role="alert" hidden></p>
       <div class="dialog-actions">
-        <button type="button" class="secondary" data-action="cancel-dialog">取消</button>
-        <button type="submit" class="${danger ? 'danger-button' : 'primary'}">${submit}</button>
+        <button type="button" class="secondary" data-action="cancel-dialog">${cancel}</button>
+        ${submit ? `<button type="submit" class="${danger ? 'danger-button' : 'primary'}">${submit}</button>` : ''}
       </div>
     </form>
   `;
@@ -378,9 +402,7 @@ function openDialog(title, fields, { submit = '保存', onSubmit, danger = false
     event.preventDefault();
     const error = onSubmit?.(new FormData(form));
     if (error) {
-      const target = form.querySelector('.form-error');
-      target.textContent = error;
-      target.hidden = false;
+      dialogError(form, error);
     } else {
       dialog.close();
     }
@@ -389,6 +411,13 @@ function openDialog(title, fields, { submit = '保存', onSubmit, danger = false
     button.onclick = () => dialog.close();
   });
   dialog.showModal();
+  return form;
+}
+
+function dialogError(form, text) {
+  const target = form.querySelector('.form-error');
+  target.textContent = text;
+  target.hidden = !text;
 }
 
 function roomDialog(existing) {
@@ -425,18 +454,23 @@ function deleteRoomDialog() {
     onSubmit() {
       stopJob();
       state.rooms = state.rooms.filter(group => group.id !== current.id);
-      drafts.delete(current.id);
       errors.delete(current.id);
       if (!state.rooms.length) state.rooms.push(newRoom('新群聊'));
-      switchRoom(state.rooms[0].id);
+      if (switchRoom(state.rooms[0].id)) {
+        persistDraft(current.id, null, null);
+        persistDraft(current.id, 'new', null);
+        for (const member of current.members) persistDraft(current.id, member.id, null);
+      }
     },
   });
 }
 
 function roleDialog(existing) {
   const current = room();
-  const chosen = existing?.appearance ?? current.members.length % appearances.length;
-  openDialog(existing ? '编辑 AI 角色' : '添加 AI 角色', `
+  const draftId = existing?.id ?? 'new';
+  const values = readDraft(current.id, draftId) ?? existing;
+  const chosen = values?.appearance ?? current.members.length % appearances.length;
+  const form = openDialog(existing ? '编辑 AI 角色' : '添加 AI 角色', `
     <fieldset class="avatar-picker">
       <legend>角色头像</legend>
       ${appearances.map((appearance, index) => `
@@ -445,14 +479,18 @@ function roleDialog(existing) {
       `).join('')}
     </fieldset>
     <label class="field">角色名称<input name="name" maxlength="24" required autofocus
-      value="${escape(existing?.name)}" placeholder="例如：小满"></label>
+      value="${escape(values?.name)}" placeholder="例如：小满"></label>
     <label class="field">角色简介 <span class="optional">选填</span><input name="subtitle" maxlength="36"
-      value="${escape(existing?.subtitle)}" placeholder="例如：擅长提问的设计师"></label>
+      value="${escape(values?.subtitle)}" placeholder="例如：擅长提问的设计师"></label>
     <label class="field">角色提示词<textarea name="prompt" rows="5" maxlength="8000" required
-      placeholder="描述角色的身份、观点和说话方式。">${escape(existing?.prompt)}</textarea></label>
+      placeholder="描述角色的身份、观点和说话方式。">${escape(values?.prompt)}</textarea></label>
+    <p class="draft-note" id="role-draft-note">${storageFailed
+      ? '当前浏览器未能保存草稿。离开前可从「本地数据」导出。'
+      : `编辑草稿保存在此浏览器。${existing ? '点击保存后，新提示词才会生效。' : '点击加入后，角色才会出现在群里。'}`}</p>
     ${existing ? `<button class="text-danger" type="button" data-action="remove-role">${icon('trash')} 移出群聊</button>` : ''}
   `, {
     submit: existing ? '保存角色' : '加入群聊',
+    cancel: '关闭',
     onSubmit(data) {
       const name = data.get('name').trim();
       const prompt = data.get('prompt').trim();
@@ -465,21 +503,83 @@ function roleDialog(existing) {
       const fields = { name, prompt, subtitle: data.get('subtitle').trim(), appearance: Number(data.get('appearance')) };
       if (existing) Object.assign(existing, fields);
       else current.members.push({ ...fields, id: id() });
-      persist();
+      if (persist()) persistDraft(current.id, draftId, null);
       renderRooms();
       renderMembers();
     },
+  });
+  form.addEventListener('input', () => {
+    const data = new FormData(form);
+    persistDraft(current.id, draftId, {
+      name: data.get('name'),
+      subtitle: data.get('subtitle'),
+      prompt: data.get('prompt'),
+      appearance: Number(data.get('appearance')),
+    });
   });
   if (existing) {
     dialog.querySelector('[data-action="remove-role"]').onclick = () => {
       stopJob();
       current.members = current.members.filter(member => member.id !== existing.id);
-      persist();
+      if (persist()) persistDraft(current.id, draftId, null);
       renderRooms();
       renderMembers();
       dialog.close();
     };
   }
+}
+
+function dataDialog() {
+  const form = openDialog('本地数据', `
+    <p class="dialog-description" id="storage-note">${storageFailed
+      ? '当前浏览器未能保存数据。离开前可导出备份。'
+      : '群聊、角色提示词和草稿保存在这个浏览器。换设备或浏览器时，可以用备份恢复。'}</p>
+    <div class="backup-actions">
+      <button type="button" class="primary" data-action="export-backup">${icon('download')} 导出备份</button>
+      <button type="button" class="secondary" data-action="import-backup">${icon('upload')} 导入备份</button>
+      <input type="file" accept=".json,application/json" aria-label="备份文件" hidden>
+    </div>
+    <p class="draft-note">备份包含聊天记录和角色草稿。导入时会保留已有群聊。</p>
+  `, { submit: null, cancel: '关闭' });
+
+  form.querySelector('[data-action="export-backup"]').onclick = () => {
+    const url = URL.createObjectURL(new Blob([exportBackup(state)], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `同频备份-${new Date().toISOString().slice(0, 10)}.json`;
+    form.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 3000);
+  };
+
+  const picker = form.querySelector('input[type="file"]');
+  form.querySelector('[data-action="import-backup"]').onclick = () => picker.click();
+  picker.onchange = async () => {
+    const file = picker.files[0];
+    if (!file) return;
+    picker.value = '';
+    let additions;
+    try {
+      additions = importBackup(await file.text(), state.rooms);
+    } catch (error) {
+      if (form.isConnected && dialog.open) dialogError(form, error.message);
+      return;
+    }
+    if (!form.isConnected || !dialog.open) return;
+    if (!additions.length) {
+      dialogError(form, '备份里的群聊和草稿已在此浏览器。');
+      return;
+    }
+    for (const { room: group, draft: text, roles } of additions) {
+      state.rooms.unshift(group);
+      if (text) persistDraft(group.id, null, text);
+      for (const { roleId, value } of roles) persistDraft(group.id, roleId, value);
+    }
+    switchRoom(additions[0].room.id);
+    dialog.close();
+    if (!storageFailed) toast(`已导入 ${additions.length} 个群聊。`);
+  };
 }
 
 function connectionDialog() {
@@ -609,9 +709,9 @@ function sendMessage() {
   const speakers = mentioned.length ? mentioned : current.members;
   stopJob({ repaint: false });
   current.messages.push(entry('me', '我', text, 'me'));
-  persist();
+  const saved = persist();
   closeMentions();
-  setDraft('');
+  setDraft('', saved);
   renderChat(true);
   void run(current, speakers.map(member => member.id), 'reply');
 }
@@ -638,8 +738,8 @@ function discuss() {
         const topic = data.get('topic').trim();
         if (!topic) return '请输入讨论话题。';
         current.messages.push(entry('topic', '讨论话题', topic));
-        if (draft.value.trim() === topic) setDraft('');
-        persist();
+        const saved = persist();
+        if (draft.value.trim() === topic) setDraft('', saved);
         start();
       },
     });
@@ -661,6 +761,7 @@ const actions = {
   'add-role': () => roleDialog(),
   'edit-role': roleId => roleDialog(room().members.find(member => member.id === roleId)),
   'connection': connectionDialog,
+  'local-data': dataDialog,
   'suggestion': index => {
     setDraft(suggestions[index].prompt);
     draft.focus();
@@ -719,4 +820,10 @@ draft.addEventListener('keydown', event => {
 });
 
 renderWorkspace();
-resizeDraft();
+setDraft(readDraft(room().id) ?? '', false);
+window.addEventListener('pagehide', () => stopJob({ repaint: false }));
+window.addEventListener('pageshow', event => {
+  if (!event.persisted) return;
+  renderChat();
+  updateControls();
+});

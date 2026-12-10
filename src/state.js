@@ -66,7 +66,7 @@ function initialState() {
   return { rooms, activeId: rooms[0].id };
 }
 
-export function loadState() {
+export function loadState(onStorageError) {
   try {
     const raw = localStorage.getItem(storageKey);
     if (raw) {
@@ -78,9 +78,13 @@ export function loadState() {
         }
         return state;
       }
+    } else {
+      const state = initialState();
+      saveState(state);
+      return state;
     }
   } catch {
-    // A new workspace is still usable when local storage is unavailable.
+    onStorageError?.();
   }
   return initialState();
 }

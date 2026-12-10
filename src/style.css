@@ -135,7 +135,7 @@ svg { display: block; width: 20px; height: 20px; flex: none; stroke-width: 1.75;
   font-size: 14px;
   font-weight: 640;
 }
-.room-row-label small, .member-info small, .connection small, .profile small {
+.room-row-label small, .member-info small, .connection small {
   display: block;
   overflow: hidden;
   white-space: nowrap;
@@ -145,7 +145,7 @@ svg { display: block; width: 20px; height: 20px; flex: none; stroke-width: 1.75;
   margin-top: 3px;
 }
 .sidebar-bottom { margin-top: auto; padding-top: 20px; }
-.connection, .profile {
+.connection {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -164,8 +164,6 @@ svg { display: block; width: 20px; height: 20px; flex: none; stroke-width: 1.75;
 .connection-state i { display: inline-block; width: 6px; height: 6px; background: #9a97ad; border-radius: 50%; flex: none; }
 .connection-state i.ready { background: #38a77e; }
 .profile { border-radius: 0; border-top: 1px solid #ecebf4; margin-top: 10px; padding-top: 10px; }
-.profile strong { font-size: 14px; }
-.profile .avatar { width: 33px; height: 33px; }
 
 .conversation {
   display: flex;
@@ -639,6 +637,9 @@ dialog::backdrop { background: #27213f55; backdrop-filter: blur(2px); }
 .dialog-fields { display: grid; gap: 14px; }
 .dialog-fields .subtle-button { justify-self: start; }
 .dialog-description { color: var(--soft-ink); font-size: 14px; line-height: 1.7; }
+.draft-note { color: var(--muted); font-size: 13px; line-height: 1.65; }
+.backup-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.backup-actions svg { width: 16px; height: 16px; }
 .field { display: block; font-size: 14px; font-weight: 650; }
 .field .optional { font-size: 12px; color: var(--muted); font-weight: 400; margin-left: 3px; }
 .field input, .field textarea {

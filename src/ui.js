@@ -5,6 +5,8 @@ import chevronDown from 'lucide/icons/chevron-down.svg?raw';
 import chevronRight from 'lucide/icons/chevron-right.svg?raw';
 import coffee from 'lucide/icons/coffee.svg?raw';
 import compass from 'lucide/icons/compass.svg?raw';
+import database from 'lucide/icons/database.svg?raw';
+import download from 'lucide/icons/download.svg?raw';
 import ellipsis from 'lucide/icons/ellipsis.svg?raw';
 import feather from 'lucide/icons/feather.svg?raw';
 import flask from 'lucide/icons/flask-conical.svg?raw';
@@ -21,14 +23,15 @@ import settings from 'lucide/icons/settings-2.svg?raw';
 import sparkles from 'lucide/icons/sparkles.svg?raw';
 import stop from 'lucide/icons/square.svg?raw';
 import trash from 'lucide/icons/trash-2.svg?raw';
+import upload from 'lucide/icons/upload.svg?raw';
 import users from 'lucide/icons/users-round.svg?raw';
 import x from 'lucide/icons/x.svg?raw';
 import { appearances } from './state.js';
 
 const icons = {
-  arrow, at, check, chevronDown, chevronRight, coffee, compass, ellipsis, feather,
+  arrow, at, check, chevronDown, chevronRight, coffee, compass, database, download, ellipsis, feather,
   flask, heart, lightbulb, messages, orbit, panelLeft, panelRight, pencil, play,
-  plus, settings, sparkles, stop, trash, users, x,
+  plus, settings, sparkles, stop, trash, upload, users, x,
 };
 
 export function icon(name) {
