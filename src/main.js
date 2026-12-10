@@ -27,10 +27,13 @@ let job = null;
 let floatingToast;
 let mentionStart = -1;
 let drawer = '';
+let followsLatest = true;
+const phoneLayout = matchMedia('(max-width: 700px), (max-width: 950px) and (pointer: coarse)');
+const overlayMembers = matchMedia('(max-width: 1060px)');
 
 const app = document.querySelector('#app');
 app.innerHTML = `
-  <aside class="sidebar" aria-label="群聊列表">
+  <aside class="sidebar" id="sidebar" aria-label="群聊列表">
     <div class="brand">
       <div class="brand-mark">${icon('messages')}</div>
       <div><h1>同频</h1><p>AI 群聊工作台</p></div>
@@ -51,14 +54,14 @@ app.innerHTML = `
 
   <main class="conversation">
     <header class="conversation-header">
-      ${iconButton('rooms-drawer', 'panelLeft', '打开群聊列表', 'mobile-only')}
+      <button type="button" class="icon-button mobile-only" id="rooms-toggle" data-action="rooms-drawer" aria-label="打开群聊列表" aria-controls="sidebar" aria-expanded="false">${icon('panelLeft')}</button>
       <div class="room-emblem" id="room-emblem"></div>
       <div class="room-heading">
         <h2 id="room-title"></h2>
         <p id="room-caption"></p>
       </div>
       <div class="header-actions">
-        <button type="button" class="icon-button members-toggle" data-action="members-drawer" aria-controls="members" title="显示或隐藏成员面板">${icon('panelRight')} 成员</button>
+        <button type="button" class="icon-button members-toggle" id="members-toggle" data-action="members-drawer" aria-controls="members" aria-expanded="true" title="显示或隐藏成员面板">${icon('panelRight')} 成员</button>
         <div class="menu-anchor">
           ${iconButton('room-menu', 'ellipsis', '群聊选项')}
           <div class="pop-menu" id="room-menu" hidden>
@@ -75,6 +78,7 @@ app.innerHTML = `
 
     <div class="compose-area">
       <div class="content-width">
+        <button type="button" class="latest-button" id="latest-button" data-action="latest" hidden>${icon('chevronDown')} 回到最新</button>
         <div id="chat-error"></div>
         <form class="composer" id="composer">
           <textarea id="draft" rows="1" maxlength="6000" aria-label="消息" placeholder="聊点什么，或 @ 某个角色…"></textarea>
@@ -83,6 +87,7 @@ app.innerHTML = `
               <button type="button" class="subtle-button" data-action="mention" id="mention-button" aria-expanded="false">${icon('at')} 提及角色</button>
               <div class="pop-menu mention-menu" id="mentions" hidden></div>
             </div>
+            <button type="button" class="subtle-button quick-connect" id="quick-connect" data-action="connection" hidden>${icon('settings')} 连接模型</button>
             <button type="button" class="subtle-button stop-composer" data-action="stop" id="stop-composer" hidden>${icon('stop')} 停止回复</button>
             <button type="submit" class="send" title="发送消息" aria-label="发送消息">${icon('arrow')}</button>
           </div>
@@ -93,7 +98,7 @@ app.innerHTML = `
   </main>
 
   <aside class="members" id="members" aria-label="群成员及发言设置"></aside>
-  <button type="button" class="scrim" data-action="close-drawer" aria-label="关闭侧栏"></button>
+  <button type="button" class="scrim" data-action="close-drawer" aria-label="关闭浮层" tabindex="-1"></button>
   <div class="toast" id="toast" role="status" hidden></div>
   <div class="sr-only" id="announcement" role="status"></div>
   <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
@@ -106,6 +111,10 @@ const composer = $('#composer');
 const dialog = $('#dialog');
 const mentionMenu = $('#mentions');
 const roomMenu = $('#room-menu');
+const sidebar = $('#sidebar');
+const membersPanel = $('#members');
+const conversation = $('.conversation');
+const latestButton = $('#latest-button');
 const room = () => state.rooms.find(group => group.id === state.activeId);
 
 function persist() {
@@ -164,6 +173,7 @@ function renderRooms() {
 
 function renderConnection() {
   const label = verified ? '已连接' : connection.key ? '已配置' : '待配置';
+  $('#quick-connect').hidden = Boolean(connection.key);
   $('#connection').innerHTML = `
     <span class="connection-icon">${icon('settings')}</span>
     <span class="connection-info"><strong>模型连接</strong><small class="connection-state">
@@ -222,7 +232,7 @@ function welcome() {
       <div class="welcome-copy">
         <div class="welcome-icon">${icon('messages')}</div>
         <h3>今天聊点什么？</h3>
-        <p>把不同的角色拉进同一个聊天室。<br>抛出一个话题，看看灵感如何碰撞。</p>
+        <p>和不同的 AI 角色聊聊。<br>从一个你感兴趣的话题开始。</p>
       </div>
       <img class="welcome-art" src="${import.meta.env.BASE_URL}chat-bubbles.png" alt="" width="744" height="590" />
     </section>
@@ -265,15 +275,28 @@ function atBottom() {
   return scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 100;
 }
 
+function syncLatestButton() {
+  latestButton.hidden = !room().messages.length || atBottom();
+}
+
+function scrollToLatest() {
+  followsLatest = true;
+  scroll.scrollTop = scroll.scrollHeight;
+  syncLatestButton();
+}
+
 function renderChat(forceBottom = false) {
   const pin = forceBottom || atBottom();
   const current = room();
   const live = job?.roomId === current.id ? job.live : null;
-  $('#chat').innerHTML = current.messages.length || live
+  const hasTranscript = current.messages.length > 0 || Boolean(live);
+  $('#chat').innerHTML = hasTranscript
     ? `<div class="transcript">${current.messages.map(message => renderMessage(message)).join('')}${live ? renderMessage(live, true) : ''}</div>`
     : welcome();
   if (live?.text) $('#live-message .message-body').textContent = live.text;
-  if (pin) scroll.scrollTop = scroll.scrollHeight;
+  if (!hasTranscript) scroll.scrollTop = 0;
+  else if (pin) scrollToLatest();
+  syncLatestButton();
 }
 
 function renderError() {
@@ -318,7 +341,7 @@ function setDraft(text, save = true) {
 
 function resizeDraft() {
   draft.style.height = 'auto';
-  draft.style.height = `${Math.min(136, draft.scrollHeight)}px`;
+  draft.style.height = `${draft.scrollHeight}px`;
 }
 
 function closeMentions() {
@@ -365,9 +388,22 @@ function inputChanged() {
   }
 }
 
-function setDrawer(next) {
+function setDrawer(next, focus = true) {
+  const previous = drawer;
   drawer = next;
   app.dataset.drawer = drawer;
+  const membersVisible = overlayMembers.matches ? drawer === 'members' : !app.classList.contains('members-collapsed');
+  sidebar.inert = drawer === 'members' || (phoneLayout.matches && drawer !== 'rooms');
+  membersPanel.inert = drawer === 'rooms' || !membersVisible;
+  conversation.inert = Boolean(drawer);
+  $('#rooms-toggle').setAttribute('aria-expanded', String(drawer === 'rooms'));
+  $('#members-toggle').setAttribute('aria-expanded', String(membersVisible));
+  if (focus && next !== previous && !dialog.open) {
+    const panel = next === 'rooms' ? sidebar : next === 'members' ? membersPanel : null;
+    const target = panel?.querySelector('[data-action="close-drawer"]')
+      ?? (previous === 'rooms' ? $('#rooms-toggle') : $('#members-toggle'));
+    target.focus({ preventScroll: true });
+  }
 }
 
 function switchRoom(roomId) {
@@ -410,7 +446,14 @@ function openDialog(title, fields, { submit = '保存', cancel = '取消', onSub
   dialog.querySelectorAll('[data-action="cancel-dialog"]').forEach(button => {
     button.onclick = () => dialog.close();
   });
+  const isPhone = phoneLayout.matches;
+  if (isPhone) form.querySelector('[autofocus]')?.removeAttribute('autofocus');
   dialog.showModal();
+  if (isPhone) {
+    const heading = form.querySelector('h2');
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+  }
   return form;
 }
 
@@ -438,8 +481,11 @@ function roomDialog(existing) {
         group.emblem = 'messages';
         state.rooms.unshift(group);
         switchRoom(group.id);
-        if (matchMedia('(max-width: 1060px)').matches) setDrawer('members');
-        else app.classList.remove('members-collapsed');
+        if (overlayMembers.matches) setDrawer('members');
+        else {
+          app.classList.remove('members-collapsed');
+          setDrawer('', false);
+        }
         toast('群聊已创建，可以添加 AI 角色了。');
       }
     },
@@ -663,7 +709,8 @@ async function run(current, speakers, mode) {
         if (body) {
           const pin = atBottom();
           body.textContent = content;
-          if (pin) scroll.scrollTop = scroll.scrollHeight;
+          if (pin) scrollToLatest();
+          else syncLatestButton();
         }
       });
       if (job !== task) return;
@@ -753,10 +800,14 @@ const actions = {
   'switch-room': switchRoom,
   'rooms-drawer': () => setDrawer('rooms'),
   'members-drawer': () => {
-    if (matchMedia('(max-width: 1060px)').matches) setDrawer(drawer === 'members' ? '' : 'members');
-    else app.classList.toggle('members-collapsed');
+    if (overlayMembers.matches) setDrawer(drawer === 'members' ? '' : 'members');
+    else {
+      app.classList.toggle('members-collapsed');
+      setDrawer('', false);
+    }
   },
   'close-drawer': () => setDrawer(''),
+  'latest': scrollToLatest,
   'room-menu': () => { roomMenu.hidden = !roomMenu.hidden; },
   'add-role': () => roleDialog(),
   'edit-role': roleId => roleDialog(room().members.find(member => member.id === roleId)),
@@ -810,15 +861,78 @@ composer.addEventListener('submit', event => {
   sendMessage();
 });
 
+dialog.addEventListener('close', () => {
+  if (drawer === 'members' && !membersPanel.contains(document.activeElement)) {
+    membersPanel.querySelector('[data-action="close-drawer"]')?.focus({ preventScroll: true });
+  }
+});
+
 draft.addEventListener('input', inputChanged);
 draft.addEventListener('keydown', event => {
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+  if (phoneLayout.matches && !event.ctrlKey && !event.metaKey) return;
   event.preventDefault();
   const first = !mentionMenu.hidden && mentionStart >= 0 && mentionMenu.querySelector('button');
   if (first) first.click();
   else sendMessage();
 });
 
+scroll.addEventListener('scroll', () => {
+  followsLatest = atBottom();
+  syncLatestButton();
+}, { passive: true });
+
+const viewport = window.visualViewport;
+function revealEditorField() {
+  const field = document.activeElement?.closest('.dialog-fields .field');
+  if (!dialog.open || !field) return;
+  const fields = field.closest('.dialog-fields');
+  const control = field.getBoundingClientRect();
+  const region = fields.getBoundingClientRect();
+  if (control.top < region.top || (control.height > region.height && control.bottom > region.bottom)) {
+    fields.scrollTop += control.top - region.top - 5;
+  } else if (control.bottom > region.bottom) {
+    fields.scrollTop += control.bottom - region.bottom + 5;
+  }
+}
+
+function fitVisualViewport() {
+  if (!viewport) return;
+  const root = document.documentElement;
+  const editing = document.activeElement?.matches('textarea, input[type="password"], input[type="text"], input:not([type])');
+  const keyboardOverlays = editing && Math.abs(viewport.scale - 1) < 0.01
+    && window.innerHeight - viewport.height > 48;
+  if (keyboardOverlays) {
+    root.style.setProperty('--visual-height', `${viewport.height}px`);
+    root.style.setProperty('--visual-top', `${viewport.offsetTop}px`);
+    root.setAttribute('data-keyboard', '');
+  } else if (root.hasAttribute('data-keyboard')) {
+    root.style.removeProperty('--visual-height');
+    root.style.removeProperty('--visual-top');
+    root.removeAttribute('data-keyboard');
+  }
+  if (editing) revealEditorField();
+}
+
+function syncLayout() {
+  setDrawer('', false);
+  draft.enterKeyHint = phoneLayout.matches ? 'enter' : 'send';
+  fitVisualViewport();
+}
+
+phoneLayout.addEventListener('change', syncLayout);
+overlayMembers.addEventListener('change', syncLayout);
+viewport?.addEventListener('resize', fitVisualViewport);
+viewport?.addEventListener('scroll', fitVisualViewport);
+document.addEventListener('focusin', fitVisualViewport);
+document.addEventListener('focusout', () => requestAnimationFrame(fitVisualViewport));
+new ResizeObserver(() => {
+  resizeDraft();
+  if (followsLatest && room().messages.length) scrollToLatest();
+  else syncLatestButton();
+}).observe(scroll);
+
+syncLayout();
 renderWorkspace();
 setDraft(readDraft(room().id) ?? '', false);
 window.addEventListener('pagehide', () => stopJob({ repaint: false }));
