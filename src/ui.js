@@ -4,7 +4,6 @@ import check from 'lucide/icons/check.svg?raw';
 import chevronDown from 'lucide/icons/chevron-down.svg?raw';
 import chevronRight from 'lucide/icons/chevron-right.svg?raw';
 import coffee from 'lucide/icons/coffee.svg?raw';
-import compass from 'lucide/icons/compass.svg?raw';
 import database from 'lucide/icons/database.svg?raw';
 import download from 'lucide/icons/download.svg?raw';
 import ellipsis from 'lucide/icons/ellipsis.svg?raw';
@@ -13,7 +12,6 @@ import flask from 'lucide/icons/flask-conical.svg?raw';
 import heart from 'lucide/icons/heart.svg?raw';
 import lightbulb from 'lucide/icons/lightbulb.svg?raw';
 import messages from 'lucide/icons/messages-square.svg?raw';
-import orbit from 'lucide/icons/orbit.svg?raw';
 import panelLeft from 'lucide/icons/panel-left.svg?raw';
 import panelRight from 'lucide/icons/panel-right.svg?raw';
 import pencil from 'lucide/icons/pencil.svg?raw';
@@ -29,8 +27,8 @@ import x from 'lucide/icons/x.svg?raw';
 import { appearances } from './state.js';
 
 const icons = {
-  arrow, at, check, chevronDown, chevronRight, coffee, compass, database, download, ellipsis, feather,
-  flask, heart, lightbulb, messages, orbit, panelLeft, panelRight, pencil, play,
+  arrow, at, check, chevronDown, chevronRight, coffee, database, download, ellipsis, feather,
+  flask, heart, lightbulb, messages, panelLeft, panelRight, pencil, play,
   plus, settings, sparkles, stop, trash, upload, users, x,
 };
 
@@ -49,8 +47,8 @@ export function escape(value = '') {
 
 export function avatar(appearance) {
   if (appearance === 'me') return '<span class="avatar tone-me" aria-hidden="true">我</span>';
-  const { color, icon: glyph } = appearances[appearance] ?? appearances[0];
-  return `<span class="avatar tone-${color}">${icon(glyph)}</span>`;
+  const { color } = appearances[appearance] ?? appearances[0];
+  return `<span class="avatar tone-${color}" aria-hidden="true"><span class="avatar-sticker"></span></span>`;
 }
 
 export function iconButton(action, glyph, label, extra = '') {

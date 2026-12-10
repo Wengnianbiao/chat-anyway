@@ -268,11 +268,12 @@ function renderMessage(message, live = false) {
     return `<div class="topic-note">${icon('sparkles')}<span><b>讨论话题</b> ${escape(message.text)}</span></div>`;
   }
   const self = message.kind === 'me';
+  const tone = self ? 'me' : (appearances[message.appearance] ?? appearances[0]).color;
   const timestamp = new Date(message.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
   const body = live ? '<span class="typing" aria-label="正在回复"><i></i><i></i><i></i></span>'
     : self ? escape(message.text) : markdown.render(message.text);
   return `
-    <article class="message ${self ? 'message-self' : ''}" ${live ? 'id="live-message"' : ''}>
+    <article class="message tone-${tone} ${self ? 'message-self' : ''}" ${live ? 'id="live-message"' : ''}>
       ${avatar(self ? 'me' : message.appearance)}
       <div class="message-content">
         <header><strong>${escape(message.name)}</strong><time>${timestamp}</time></header>

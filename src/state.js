@@ -1,12 +1,12 @@
 const storageKey = 'tongpin-chat-v1';
 
 export const appearances = [
-  { color: 'lilac', icon: 'sparkles', label: '紫色星光' },
-  { color: 'mint', icon: 'compass', label: '绿色指南针' },
-  { color: 'peach', icon: 'lightbulb', label: '橙色灯泡' },
-  { color: 'blue', icon: 'orbit', label: '蓝色星轨' },
-  { color: 'rose', icon: 'heart', label: '粉色爱心' },
-  { color: 'pink', icon: 'feather', label: '粉紫色羽毛' },
+  { color: 'lilac', label: '淡紫小猫' },
+  { color: 'mint', label: '薄荷小蛙' },
+  { color: 'peach', label: '奶黄小鸡' },
+  { color: 'blue', label: '天蓝小兔' },
+  { color: 'rose', label: '珊瑚小狐狸' },
+  { color: 'pink', label: '粉紫小熊' },
 ];
 
 const starterRoles = [
