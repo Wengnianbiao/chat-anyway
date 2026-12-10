@@ -1,4 +1,5 @@
-import { appearances, id } from './state.js';
+import { appearances, discussionLimits, id, refreshStarterRole } from './state.js';
+import { normalizePreferences } from './preferences.js';
 
 const draftPrefix = 'tongpin-draft-v1';
 const unsaved = new Map();
@@ -48,6 +49,7 @@ export function exportBackup(state) {
     format: backupFormat,
     version: 1,
     groups: state.rooms.map(roomSnapshot),
+    preferences: normalizePreferences(state.preferences),
   }, null, 2);
 }
 
@@ -70,10 +72,11 @@ function readGroup(group) {
   check(room && validId(room.id) && typeof room.name === 'string');
   check(Array.isArray(room.members) && Array.isArray(room.messages));
   check(Number.isInteger(room.rounds) && room.rounds >= 1 && room.rounds <= 5);
+  check(room.discussionLimit === undefined || discussionLimits.includes(room.discussionLimit));
   const members = room.members.map(role => {
     const fields = roleFields(role);
     check(validId(role.id) && fields.name.trim() && fields.prompt.trim());
-    return { id: role.id, ...fields };
+    return refreshStarterRole({ id: role.id, ...fields });
   });
   const memberIds = new Set(members.map(member => member.id));
   check(memberIds.size === members.length);
@@ -97,13 +100,13 @@ function readGroup(group) {
   const emblem = ['coffee', 'flask', 'messages'].includes(room.emblem) ? room.emblem : undefined;
 
   return {
-    room: { id: room.id, name: room.name, members, messages, rounds: room.rounds, emblem },
+    room: { id: room.id, name: room.name, members, messages, rounds: room.rounds, discussionLimit: room.discussionLimit, emblem },
     draft: group.draft,
     roles,
   };
 }
 
-export function importBackup(text, existingRooms) {
+export function importBackup(text, state) {
   let backup;
   try {
     backup = JSON.parse(text);
@@ -115,11 +118,17 @@ export function importBackup(text, existingRooms) {
   const groups = backup.groups.map(readGroup);
   check(new Set(groups.map(group => group.room.id)).size === groups.length);
 
-  const existingById = new Map(existingRooms.map(room => [room.id, room]));
-  return groups.flatMap(group => {
+  const existingById = new Map(state.rooms.map(room => [room.id, room]));
+  const additions = groups.flatMap(group => {
     const existing = existingById.get(group.room.id);
     if (!existing) return [group];
     if (JSON.stringify(readGroup(roomSnapshot(existing))) === JSON.stringify(group)) return [];
     return [{ ...group, room: { ...group.room, id: id(), name: `${group.room.name}（备份）` } }];
   });
+  const existingTopics = new Set(state.preferences.map(({ topic }) => topic));
+  const preferences = normalizePreferences([
+    ...normalizePreferences(backup.preferences).filter(({ topic }) => !existingTopics.has(topic)),
+    ...state.preferences,
+  ]);
+  return { groups: additions, preferences };
 }

@@ -1,6 +1,8 @@
 import MarkdownIt from 'markdown-it';
+import { nextTurn, planConversation } from './conversation.js';
 import { defaultModel, streamReply } from './deepseek.js';
-import { appearances, id, loadState, mentionedMembers, newRoom, saveState, suggestions } from './state.js';
+import { applyRememberedPreferences, formatPreferenceLines, normalizePreferences, parsePreferenceLines } from './preferences.js';
+import { appearances, discussionLimit, discussionLimits, id, loadState, mentionedMembers, newRoom, saveState, suggestions } from './state.js';
 import { exportBackup, importBackup, readDraft, writeDraft } from './storage.js';
 import { avatar, escape, icon, iconButton } from './ui.js';
 import './style.css';
@@ -22,6 +24,7 @@ let connection = localConnection;
 let verified = false;
 let storageFailed = false;
 const state = loadState(() => { storageFailed = true; });
+state.preferences = normalizePreferences(state.preferences);
 const errors = new Map();
 let job = null;
 let floatingToast;
@@ -44,6 +47,11 @@ app.innerHTML = `
     <nav id="rooms"></nav>
     <div class="sidebar-bottom">
       <button type="button" class="connection" id="connection" data-action="connection"></button>
+      <button type="button" class="connection" data-action="preferences">
+        <span class="connection-icon">${icon('heart')}</span>
+        <span class="connection-info"><strong>我的偏好</strong><small id="preference-summary"></small></span>
+        ${icon('chevronRight')}
+      </button>
       <button type="button" class="connection profile" data-action="local-data">
         <span class="connection-icon">${icon('database')}</span>
         <span class="connection-info"><strong>本地数据</strong><small id="storage-status">${storageFailed ? '本地保存不可用' : '备份与恢复'}</small></span>
@@ -84,7 +92,7 @@ app.innerHTML = `
           <textarea id="draft" rows="1" maxlength="6000" aria-label="消息" placeholder="聊点什么，或 @ 某个角色…"></textarea>
           <div class="compose-actions">
             <div class="mention-anchor">
-              <button type="button" class="subtle-button" data-action="mention" id="mention-button" aria-expanded="false">${icon('at')} 提及角色</button>
+              <button type="button" class="subtle-button" data-action="mention" id="mention-button" aria-label="提及角色" aria-expanded="false">${icon('at')} <span class="mention-label">提及角色</span></button>
               <div class="pop-menu mention-menu" id="mentions" hidden></div>
             </div>
             <button type="button" class="subtle-button quick-connect" id="quick-connect" data-action="connection" hidden>${icon('settings')} 连接模型</button>
@@ -183,6 +191,10 @@ function renderConnection() {
   `;
 }
 
+function renderPreferences() {
+  $('#preference-summary').textContent = state.preferences.length ? `已记住 ${state.preferences.length} 条` : '记住你的聊天口味';
+}
+
 function renderMembers() {
   const current = room();
   $('#members').innerHTML = `
@@ -208,12 +220,12 @@ function renderMembers() {
       <button type="button" class="add-role" data-action="add-role">${icon('plus')} 添加 AI 角色</button>
       <section class="discussion">
         <h3>${icon('sparkles')} AI 自由讨论</h3>
-        <p>让角色轮流接话，你可以随时加入。</p>
-        <label class="rounds">
-          <span>讨论轮数</span>
+        <p>谁有话想说就接一句，你可以随时加入。</p>
+        <label class="discussion-limit">
+          <span>发言上限</span>
           <span class="select-wrap">
-            <select id="rounds" aria-label="讨论轮数">
-              ${[1, 2, 3, 4, 5].map(round => `<option value="${round}" ${current.rounds === round ? 'selected' : ''}>${round} 轮</option>`).join('')}
+            <select id="discussion-limit" aria-label="发言上限">
+              ${discussionLimits.map(limit => `<option value="${limit}" ${discussionLimit(current) === limit ? 'selected' : ''}>${limit} 条</option>`).join('')}
             </select>
             ${icon('chevronDown')}
           </span>
@@ -288,10 +300,12 @@ function scrollToLatest() {
 function renderChat(forceBottom = false) {
   const pin = forceBottom || atBottom();
   const current = room();
-  const live = job?.roomId === current.id ? job.live : null;
+  const activeJob = job?.roomId === current.id ? job : null;
+  const live = activeJob?.live;
   const hasTranscript = current.messages.length > 0 || Boolean(live);
   $('#chat').innerHTML = hasTranscript
-    ? `<div class="transcript">${current.messages.map(message => renderMessage(message)).join('')}${live ? renderMessage(live, true) : ''}</div>`
+    ? `<div class="transcript">${current.messages.map(message => renderMessage(message)).join('')}${live ? renderMessage(live, true) : ''}</div>
+      ${activeJob?.choosing ? '<p class="choosing-speaker"><span class="typing" aria-hidden="true"><i></i><i></i><i></i></span> 等一句接话</p>' : ''}`
     : welcome();
   if (live?.text) $('#live-message .message-body').textContent = live.text;
   if (!hasTranscript) scroll.scrollTop = 0;
@@ -315,10 +329,10 @@ function updateControls() {
       ? `${icon('stop')} ${job.mode === 'discussion' ? '停止讨论' : '停止回复'}`
       : `${icon('play')} 开始自由讨论`;
     button.disabled = !running && room().members.length < 2;
-    $('#rounds').disabled = running;
+    $('#discussion-limit').disabled = running;
     $('#discussion-note').textContent = room().members.length < 2
       ? '添加至少 2 位 AI 角色后开始。'
-      : '每轮每位 AI 角色发言一次。';
+      : '话题聊完会提前停下来。';
   }
   $('#stop-composer').hidden = !running;
   composer.querySelector('.send').disabled = !draft.value.trim();
@@ -328,6 +342,7 @@ function renderWorkspace() {
   renderRooms();
   renderMembers();
   renderConnection();
+  renderPreferences();
   renderChat(true);
   renderError();
 }
@@ -585,7 +600,7 @@ function dataDialog() {
       <button type="button" class="secondary" data-action="import-backup">${icon('upload')} 导入备份</button>
       <input type="file" accept=".json,application/json" aria-label="备份文件" hidden>
     </div>
-    <p class="draft-note">备份包含聊天记录和角色草稿。导入时会保留已有群聊。</p>
+    <p class="draft-note">备份包含聊天记录、角色草稿和我的偏好。导入时会保留已有内容。</p>
   `, { submit: null, cancel: '关闭' });
 
   form.querySelector('[data-action="export-backup"]').onclick = () => {
@@ -605,27 +620,50 @@ function dataDialog() {
     const file = picker.files[0];
     if (!file) return;
     picker.value = '';
-    let additions;
+    let backup;
     try {
-      additions = importBackup(await file.text(), state.rooms);
+      backup = importBackup(await file.text(), state);
     } catch (error) {
       if (form.isConnected && dialog.open) dialogError(form, error.message);
       return;
     }
     if (!form.isConnected || !dialog.open) return;
-    if (!additions.length) {
-      dialogError(form, '备份里的群聊和草稿已在此浏览器。');
+    const hasNewPreferences = JSON.stringify(backup.preferences) !== JSON.stringify(state.preferences);
+    if (!backup.groups.length && !hasNewPreferences) {
+      dialogError(form, '备份里的群聊、草稿和偏好已在此浏览器。');
       return;
     }
-    for (const { room: group, draft: text, roles } of additions) {
+    state.preferences = backup.preferences;
+    for (const { room: group, draft: text, roles } of backup.groups) {
       state.rooms.unshift(group);
       if (text) persistDraft(group.id, null, text);
       for (const { roleId, value } of roles) persistDraft(group.id, roleId, value);
     }
-    switchRoom(additions[0].room.id);
+    if (backup.groups.length) switchRoom(backup.groups[0].room.id);
+    else {
+      persist();
+      renderPreferences();
+    }
     dialog.close();
-    if (!storageFailed) toast(`已导入 ${additions.length} 个群聊。`);
+    if (!storageFailed) toast(backup.groups.length ? `已导入 ${backup.groups.length} 个群聊。` : '已导入偏好。');
   };
+}
+
+function preferencesDialog() {
+  openDialog('我的偏好', `
+    <p class="dialog-description">角色会记住你明确说过的偏好和称呼。它们保存在这个浏览器，其他群聊也可以用到。</p>
+    <label class="field">偏好记录
+      <textarea name="preferences" rows="6" placeholder="例如：称呼：叫我小满&#10;聊天口味：喜欢轻松简短的回复">${escape(formatPreferenceLines(state.preferences))}</textarea>
+    </label>
+    <p class="draft-note">每行一条，可以添加、修改，或删掉你不想保留的偏好。</p>
+  `, {
+    submit: '保存偏好',
+    onSubmit(data) {
+      state.preferences = parsePreferenceLines(data.get('preferences'));
+      persist();
+      renderPreferences();
+    },
+  });
 }
 
 function connectionDialog() {
@@ -671,6 +709,7 @@ function stopJob({ repaint = true } = {}) {
   const live = job.live;
   job.controller.abort();
   job = null;
+  $('#announcement').textContent = '已暂停 AI 接话';
   if (current && live?.text.trim()) {
     current.messages.push({ ...live, text: live.text.trim(), interrupted: true });
     persist();
@@ -681,28 +720,44 @@ function stopJob({ repaint = true } = {}) {
   }
 }
 
-async function run(current, speakers, mode) {
+async function run(current, plan) {
   errors.delete(current.id);
   const task = {
     roomId: current.id,
-    mode,
+    mode: plan.mode,
     controller: new AbortController(),
     live: null,
+    choosing: false,
   };
   job = task;
   const settings = connection;
-  let turn = 0;
+  const { signal } = task.controller;
   try {
-    for (; turn < speakers.length; turn += 1) {
-      const member = current.members.find(role => role.id === speakers[turn]);
-      if (!member) continue;
+    renderError();
+    updateControls();
+    while (plan.spoken.length < plan.limit) {
+      task.choosing = !plan.pending;
+      if (task.choosing) {
+        $('#announcement').textContent = '等一句接话';
+        renderChat();
+      }
+      const { member, decision } = await nextTurn(settings, current, plan, state.preferences, signal);
+      if (job !== task) return;
+      const preferences = applyRememberedPreferences(state.preferences, decision, plan.userText);
+      if (preferences !== state.preferences) {
+        state.preferences = preferences;
+        persist();
+        renderPreferences();
+      }
+      plan.userText = '';
+      if (!member) break;
+      plan.pending = member.id;
+      task.choosing = false;
       const live = entry('assistant', member.name, '', member.appearance);
       task.live = live;
       $('#announcement').textContent = `${member.name} 正在回复`;
       renderChat();
-      renderError();
-      updateControls();
-      const text = await streamReply(settings, current, member, mode, task.controller.signal, content => {
+      const text = await streamReply(settings, current, member, plan.mode, state.preferences, signal, content => {
         if (job !== task) return;
         live.text = content;
         const body = $('#live-message .message-body');
@@ -716,6 +771,8 @@ async function run(current, speakers, mode) {
       if (job !== task) return;
       current.messages.push({ ...live, text });
       task.live = null;
+      plan.spoken.push(member.id);
+      plan.pending = null;
       verified = true;
       persist();
       renderConnection();
@@ -724,8 +781,7 @@ async function run(current, speakers, mode) {
     if (job !== task) return;
     errors.set(current.id, {
       text: error.name === 'TimeoutError' ? '等待 DeepSeek 回复超时，请重试。' : error.message,
-      speakers: speakers.slice(turn),
-      mode,
+      plan,
     });
   } finally {
     if (job === task) {
@@ -753,23 +809,22 @@ function sendMessage() {
     return;
   }
   const mentioned = mentionedMembers(text, current.members);
-  const speakers = mentioned.length ? mentioned : current.members;
   stopJob({ repaint: false });
   current.messages.push(entry('me', '我', text, 'me'));
   const saved = persist();
   closeMentions();
   setDraft('', saved);
   renderChat(true);
-  void run(current, speakers.map(member => member.id), 'reply');
+  void run(current, planConversation('reply', { targets: mentioned.map(member => member.id), userText: text }));
 }
 
 function discuss() {
   const current = room();
   if (current.members.length < 2 || !ensureConnection()) return;
-  const speakers = Array.from({ length: current.rounds }, () => current.members.map(member => member.id)).flat();
+  const limit = discussionLimit(current);
   const start = () => {
     renderChat(true);
-    void run(current, speakers, 'discussion');
+    void run(current, planConversation('discussion', { limit }));
     setDrawer('');
   };
   if (current.messages.length) {
@@ -778,7 +833,7 @@ function discuss() {
     openDialog('开始自由讨论', `
       <label class="field">讨论话题<textarea name="topic" rows="4" maxlength="6000" required autofocus
         placeholder="例如：聊一聊没有算法推荐的一天会是什么样。">${escape(draft.value.trim())}</textarea></label>
-      <p class="dialog-description">角色会围绕话题轮流接话，共 ${current.rounds} 轮。</p>
+      <p class="dialog-description">角色会顺着话题自由接话，最多 ${limit} 条。你可以随时加入。</p>
     `, {
       submit: '开始讨论',
       onSubmit(data) {
@@ -812,6 +867,7 @@ const actions = {
   'add-role': () => roleDialog(),
   'edit-role': roleId => roleDialog(room().members.find(member => member.id === roleId)),
   'connection': connectionDialog,
+  'preferences': preferencesDialog,
   'local-data': dataDialog,
   'suggestion': index => {
     setDraft(suggestions[index].prompt);
@@ -827,7 +883,7 @@ const actions = {
   'retry': () => {
     const current = room();
     const error = errors.get(current.id);
-    if (error && ensureConnection()) void run(current, error.speakers, error.mode);
+    if (error && ensureConnection()) void run(current, error.plan);
   },
 };
 
@@ -851,8 +907,8 @@ document.addEventListener('keydown', event => {
 });
 
 app.addEventListener('change', event => {
-  if (event.target.id !== 'rounds') return;
-  room().rounds = Number(event.target.value);
+  if (event.target.id !== 'discussion-limit') return;
+  room().discussionLimit = Number(event.target.value);
   persist();
 });
 
@@ -917,6 +973,7 @@ function fitVisualViewport() {
 function syncLayout() {
   setDrawer('', false);
   draft.enterKeyHint = phoneLayout.matches ? 'enter' : 'send';
+  draft.placeholder = phoneLayout.matches ? '发消息…' : '聊点什么，或 @ 某个角色…';
   fitVisualViewport();
 }
 

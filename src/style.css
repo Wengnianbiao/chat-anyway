@@ -518,7 +518,7 @@ button.member-row:hover { background: #f2effa; }
 .discussion h3 { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 680; color: #514299; }
 .discussion h3 svg { width: 17px; height: 17px; color: var(--on-tint); }
 .discussion p { font-size: 12px; margin-top: 7px; color: #716586; line-height: 1.6; }
-.rounds { display: flex; align-items: center; justify-content: space-between; margin: 14px 0 10px; gap: 7px; color: #5b5676; font-size: 13px; }
+.discussion-limit { display: flex; align-items: center; justify-content: space-between; margin: 14px 0 10px; gap: 7px; color: #5b5676; font-size: 13px; }
 .select-wrap { position: relative; flex: none; }
 .select-wrap select {
   appearance: none;
@@ -549,6 +549,7 @@ button.member-row:hover { background: #f2effa; }
 .discussion .discussion-note { text-align: center; font-size: 11px; color: #766c8f; margin-top: 8px; }
 
 .transcript { display: grid; gap: 21px; }
+.choosing-speaker { display: flex; align-items: center; gap: 7px; margin: 12px 0 0 46px; color: var(--muted); font-size: 12px; }
 .message { display: flex; gap: 10px; align-items: flex-start; }
 .message > .avatar { width: 36px; height: 36px; }
 .message-content { max-width: min(85%, 680px); min-width: 0; }
@@ -782,12 +783,29 @@ dialog::backdrop { background: #27213f55; backdrop-filter: blur(2px); }
   .suggestion strong { font-size: 13px; }
   .suggestion small { font-size: 12px; }
   .compose-area { padding: 6px 0 max(8px, var(--safe-bottom)); }
-  .composer { padding: 6px 8px 7px; border-radius: 15px; }
-  .composer textarea { max-height: min(136px, calc(var(--visible-height) * .27)); min-height: 42px; }
-  .compose-actions { padding-top: 0; gap: 5px; }
+  .composer {
+    grid-template: 'mention draft auxiliary send' auto / 44px minmax(0, 1fr) auto 44px;
+    align-items: end;
+    gap: 5px;
+    padding: 6px;
+    border-radius: 15px;
+  }
+  .composer textarea {
+    grid-area: draft;
+    min-width: 0;
+    min-height: 44px;
+    max-height: min(136px, calc(var(--visible-height) * .27));
+    padding: 9px 3px;
+  }
+  .compose-actions { display: contents; }
   .compose-actions .subtle-button, .send { min-height: 44px; }
   .compose-actions .subtle-button { padding-inline: 7px; }
-  .send { width: 44px; }
+  .mention-anchor { grid-area: mention; }
+  #mention-button { width: 44px; }
+  #mention-button svg { width: 18px; height: 18px; }
+  .mention-label { display: none; }
+  .quick-connect, .stop-composer { grid-area: auxiliary; margin: 0; }
+  .send { grid-area: send; width: 44px; margin: 0; }
   .quick-connect:not([hidden]) { display: inline-flex !important; background: var(--tint); color: var(--on-tint); }
   .pop-menu button, .add-role, .discussion-button, .select-wrap select { min-height: 44px; }
   .select-wrap select { font-size: 16px; }
