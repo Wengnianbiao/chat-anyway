@@ -1,6 +1,7 @@
 import MarkdownIt from 'markdown-it';
 import { nextTurn, planConversation } from './conversation.js';
 import { defaultModel, streamReply } from './deepseek.js';
+import { clearModelConnection, loadModelConnection, saveModelConnection } from './model-connection.js';
 import { applyRememberedPreferences, formatPreferenceLines, normalizePreferences, parsePreferenceLines } from './preferences.js';
 import { appearances, discussionLimit, discussionLimits, id, loadState, mentionedMembers, newRoom, saveState, suggestions } from './state.js';
 import { exportBackup, importBackup, readDraft, writeDraft } from './storage.js';
@@ -20,7 +21,9 @@ markdown.renderer.rules.link_open = (tokens, index, options, environment, self) 
 const config = document.querySelector('#local-deepseek');
 const localConnection = config ? JSON.parse(config.textContent) : { key: '', model: defaultModel };
 config?.remove();
-let connection = localConnection;
+const savedConnection = loadModelConnection();
+let connection = savedConnection?.connection ?? localConnection;
+let connectionScope = savedConnection?.scope ?? 'page';
 let verified = false;
 let storageFailed = false;
 const state = loadState(() => { storageFailed = true; });
@@ -668,36 +671,56 @@ function preferencesDialog() {
 }
 
 function connectionDialog() {
-  openDialog('模型连接', `
-    <p class="dialog-description">${connection === localConnection && localConnection.key
+  const usesLocalKey = Boolean(localConnection.key) && connection.key === localConnection.key && connectionScope === 'page';
+  const form = openDialog('模型连接', `
+    <p class="dialog-description">${usesLocalKey
       ? '正在使用本机 iflow-agent 配置的 DeepSeek API Key。'
-      : '浏览器会直接调用 DeepSeek。手动填写的 API Key 仅在本页打开期间使用。'}</p>
+      : '保存后，刷新当前标签页仍会保留 API Key。'}</p>
     <label class="field">API Key<input type="password" name="key" autocomplete="off" spellcheck="false"
       ${connection.key ? '' : 'required'} placeholder="${connection.key ? '留空以使用当前密钥' : '输入 DeepSeek API Key'}"></label>
     <label class="field">模型<input name="model" value="${escape(connection.model)}" maxlength="80" required></label>
-    ${localConnection.key && connection !== localConnection ? '<button type="button" class="subtle-button" data-action="reset-connection">恢复本机配置</button>' : ''}
+    <label class="remember-choice">
+      <input type="checkbox" name="remember" ${connectionScope === 'browser' ? 'checked' : ''}>
+      <span><strong>记住此浏览器</strong><small>关掉标签页再打开时也能继续使用。</small></span>
+    </label>
+    ${connection.key && !usesLocalKey ? `<button type="button" class="text-danger" data-action="reset-connection">${icon('trash')} ${localConnection.key ? '清除并恢复本机配置' : '清除已保存的 API Key'}</button>` : ''}
   `, {
     submit: '保存连接',
     onSubmit(data) {
-      const key = data.get('key').trim() || connection.key;
+      const typedKey = data.get('key').trim();
+      const key = typedKey || connection.key;
       const model = data.get('model').trim();
       if (!key || !model) return '请填写 API Key 和模型名称。';
-      if (key !== connection.key || model !== connection.model) {
-        stopJob();
-        connection = { key, model };
-        verified = false;
+      const remember = data.has('remember');
+      const next = { key, model };
+      if (usesLocalKey && !typedKey && !remember) {
+        applyConnection(next, 'page');
+        return;
       }
-      renderConnection();
+      const { scope, keptPreviousKey } = saveModelConnection(next, remember);
+      applyConnection(next, scope);
+      if (keptPreviousKey) toast('浏览器未能更新此前保存的 Key，请检查浏览器存储设置。');
+      else if (scope === 'page') toast('浏览器未能保存 Key，本次可以在当前页面使用。');
+      else if (remember && scope === 'tab') toast('已保存到当前标签页，浏览器未允许长期保存。');
     },
   });
-  const reset = dialog.querySelector('[data-action="reset-connection"]');
+  const reset = form.querySelector('[data-action="reset-connection"]');
   if (reset) reset.onclick = () => {
-    stopJob();
-    connection = localConnection;
-    verified = false;
-    renderConnection();
+    const cleared = clearModelConnection();
+    applyConnection(localConnection, 'page');
     dialog.close();
+    if (!cleared) toast('浏览器未能确认已清除所有保存的 Key。');
   };
+}
+
+function applyConnection(next, scope) {
+  if (next.key !== connection.key || next.model !== connection.model) {
+    stopJob();
+    verified = false;
+  }
+  connection = next;
+  connectionScope = scope;
+  renderConnection();
 }
 
 function entry(kind, name, text, appearance) {

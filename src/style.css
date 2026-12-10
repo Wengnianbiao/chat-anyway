@@ -716,6 +716,20 @@ dialog::backdrop { background: #27213f55; backdrop-filter: blur(2px); }
 .dialog-fields .subtle-button { justify-self: start; }
 .dialog-description { color: var(--soft-ink); font-size: 14px; line-height: 1.7; }
 .draft-note { color: var(--muted); font-size: 13px; line-height: 1.65; }
+.remember-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fcf5ff;
+  cursor: pointer;
+}
+.remember-choice input { width: 18px; height: 18px; flex: none; margin: 0; accent-color: var(--accent); }
+.remember-choice strong { font-size: 14px; font-weight: 650; }
+.remember-choice small { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; }
 .backup-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .backup-actions svg { width: 16px; height: 16px; }
 .field { display: block; font-size: 14px; font-weight: 650; }
