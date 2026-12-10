@@ -1,0 +1,41 @@
+# 同频 · AI 群聊
+
+同频是一个纯前端多角色聊天室。群聊、角色提示词和聊天记录保存在当前浏览器。
+
+## 启动
+
+需要 Node.js 20.19+ 或 22.12+，以及 pnpm。
+
+```sh
+pnpm install
+pnpm dev
+```
+
+访问 [http://127.0.0.1:4173](http://127.0.0.1:4173)。本机开发预览读取 `~/Documents/myproject/iflow-agent/.env` 中的 DeepSeek 配置。配置文件在别处时，可以设置 `IFLOW_AGENT_ENV` 指向对应文件。页面在浏览器里直接请求 DeepSeek。
+
+## 聊天
+
+- 创建或进入一个群聊，在成员面板添加 AI 角色，填写角色名称和提示词。点击成员可以编辑或移出。
+- 发送消息后，群内 AI 依次发言。使用「提及角色」或输入 `@角色名`，可以只让指定 AI 回复。
+- 选择讨论轮数并点击「开始自由讨论」，AI 会接着前一位成员的观点继续聊。如果群聊还没有消息，页面会先让你填写话题。可以点击「停止回复」，也可以直接发送新消息插话。
+
+## 静态构建
+
+```sh
+pnpm build
+pnpm preview
+```
+
+`dist/` 可以放在静态站点上。构建产物不包含本机密钥。打开静态版后，通过「模型连接」手动输入 DeepSeek API Key。手动输入的密钥仅在当前页面打开期间使用。纯前端调用时，浏览器的开发者工具可查看出站请求所用的密钥。
+
+## GitHub Pages
+
+将项目推到 GitHub 仓库的 `main` 分支。在仓库的 **Settings → Pages** 中，将 **Source** 设为 **GitHub Actions**。第一次启用后，可以在 **Actions → Deploy to GitHub Pages** 中点击 **Run workflow**。之后每次推送到 `main`，工作流都会构建并发布 `dist/`。
+
+部署成功后，工作流会显示站点地址。打开站点后，在「模型连接」中输入自己的 DeepSeek API Key。工作流只需要仓库自动提供的 GitHub 权限，不需要额外设置 DeepSeek Secrets。
+
+## 欢迎插图
+
+使用内置 ImageGen 生成，缩放后保存为 [`public/chat-bubbles.png`](public/chat-bubbles.png)。生成提示词如下。
+
+> Use case: stylized-concept. Asset type: transparent desktop app welcome banner illustration, displayed at 290 by 230 px. Create an original friendly 3D clay render for a modern Chinese AI group chat app, simple three expressive soft puffy chat bubble characters clustered slightly to the right with airy floating composition. Large upright periwinkle/lilac bubble in the center-left with two small glossy dark indigo eyes and tiny smile, smaller buttery pale lemon chat bubble overlapping its bottom right with a face, a tiny rounded desaturated sky-blue bubble above right with its own eyes. Put one two-tone lilac four-point highlight and one tiny muted-blue floating dot around them, no more details. The round bubbles have recognizable small speech tails. Elevated soft clay texture with gently frosted surface, studio highlights, smooth ambient contact shadows, clear rounded silhouettes, slightly angled toy-like forms. Palette periwinkle #9e95ff, lilac #c6baff, pale cream #ffe9a3 and pale azure #a5c6ff. No flat background, no floor or display platform, no border, no text, no lettering, no logo, no watermark. Isolate cleanly on genuine transparent background. Entire horizontal loosely triangular cluster fits within image with modest 6% clear margins, balanced as a single unit, no main object cropped.

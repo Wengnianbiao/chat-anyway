@@ -1,0 +1,722 @@
+import MarkdownIt from 'markdown-it';
+import { defaultModel, streamReply } from './deepseek.js';
+import { appearances, id, loadState, mentionedMembers, newRoom, saveState, suggestions } from './state.js';
+import { avatar, escape, icon, iconButton } from './ui.js';
+import './style.css';
+
+const markdown = new MarkdownIt({ breaks: true, linkify: true }).disable('image');
+const linkOpen = markdown.renderer.rules.link_open;
+markdown.renderer.rules.link_open = (tokens, index, options, environment, self) => {
+  tokens[index].attrSet('target', '_blank');
+  tokens[index].attrSet('rel', 'noopener noreferrer');
+  return linkOpen
+    ? linkOpen(tokens, index, options, environment, self)
+    : self.renderToken(tokens, index, options);
+};
+
+const config = document.querySelector('#local-deepseek');
+const localConnection = config ? JSON.parse(config.textContent) : { key: '', model: defaultModel };
+config?.remove();
+let connection = localConnection;
+let verified = false;
+const state = loadState();
+const drafts = new Map();
+const errors = new Map();
+let job = null;
+let floatingToast;
+let mentionStart = -1;
+let drawer = '';
+
+const app = document.querySelector('#app');
+app.innerHTML = `
+  <aside class="sidebar" aria-label="群聊列表">
+    <div class="brand">
+      <div class="brand-mark">${icon('messages')}</div>
+      <div><h1>同频</h1><p>AI 群聊工作台</p></div>
+      ${iconButton('close-drawer', 'x', '关闭群聊列表', 'mobile-only sidebar-close')}
+    </div>
+    <button class="primary new-room" type="button" data-action="new-room">${icon('plus')} 新建群聊</button>
+    <div class="room-list-label">我的群聊</div>
+    <nav id="rooms"></nav>
+    <div class="sidebar-bottom">
+      <button type="button" class="connection" id="connection" data-action="connection"></button>
+      <div class="profile">
+        ${avatar('me')}
+        <div><strong>我</strong><small>聊天记录保存在本地</small></div>
+      </div>
+    </div>
+  </aside>
+
+  <main class="conversation">
+    <header class="conversation-header">
+      ${iconButton('rooms-drawer', 'panelLeft', '打开群聊列表', 'mobile-only')}
+      <div class="room-emblem" id="room-emblem"></div>
+      <div class="room-heading">
+        <h2 id="room-title"></h2>
+        <p id="room-caption"></p>
+      </div>
+      <div class="header-actions">
+        <button type="button" class="icon-button members-toggle" data-action="members-drawer" aria-controls="members" title="显示或隐藏成员面板">${icon('panelRight')} 成员</button>
+        <div class="menu-anchor">
+          ${iconButton('room-menu', 'ellipsis', '群聊选项')}
+          <div class="pop-menu" id="room-menu" hidden>
+            <button type="button" data-action="rename-room">${icon('pencil')} 修改群名</button>
+            <button type="button" data-action="delete-room" class="danger">${icon('trash')} 删除群聊</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <div class="chat-scroll" id="chat-scroll" tabindex="0" aria-label="聊天记录">
+      <div class="chat-content content-width" id="chat"></div>
+    </div>
+
+    <div class="compose-area">
+      <div class="content-width">
+        <div id="chat-error"></div>
+        <form class="composer" id="composer">
+          <textarea id="draft" rows="1" maxlength="6000" aria-label="消息" placeholder="聊点什么，或 @ 某个角色…"></textarea>
+          <div class="compose-actions">
+            <div class="mention-anchor">
+              <button type="button" class="subtle-button" data-action="mention" id="mention-button" aria-expanded="false">${icon('at')} 提及角色</button>
+              <div class="pop-menu mention-menu" id="mentions" hidden></div>
+            </div>
+            <button type="button" class="subtle-button stop-composer" data-action="stop" id="stop-composer" hidden>${icon('stop')} 停止回复</button>
+            <button type="submit" class="send" title="发送消息" aria-label="发送消息">${icon('arrow')}</button>
+          </div>
+        </form>
+        <div class="compose-hint"><kbd>Enter</kbd> 发送<span></span><kbd>Shift + Enter</kbd> 换行</div>
+      </div>
+    </div>
+  </main>
+
+  <aside class="members" id="members" aria-label="群成员及发言设置"></aside>
+  <button type="button" class="scrim" data-action="close-drawer" aria-label="关闭侧栏"></button>
+  <div class="toast" id="toast" role="status" hidden></div>
+  <div class="sr-only" id="announcement" role="status"></div>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+`;
+
+const $ = selector => document.querySelector(selector);
+const scroll = $('#chat-scroll');
+const draft = $('#draft');
+const composer = $('#composer');
+const dialog = $('#dialog');
+const mentionMenu = $('#mentions');
+const roomMenu = $('#room-menu');
+const room = () => state.rooms.find(group => group.id === state.activeId);
+
+function persist() {
+  try {
+    saveState(state);
+  } catch {
+    toast('浏览器存储不可用，本次更改只能在当前页面使用。');
+  }
+}
+
+function toast(text) {
+  const element = $('#toast');
+  clearTimeout(floatingToast);
+  element.textContent = text;
+  element.hidden = false;
+  floatingToast = setTimeout(() => { element.hidden = true; }, 3300);
+}
+
+function roomGlyph(group, index = state.rooms.indexOf(group)) {
+  return group.emblem ?? (index === 0 ? 'coffee' : 'flask');
+}
+
+function renderRooms() {
+  $('#rooms').innerHTML = state.rooms.map((group, index) => `
+    <button type="button" class="room-row ${group.id === state.activeId ? 'selected' : ''}"
+      data-action="switch-room" data-id="${escape(group.id)}" ${group.id === state.activeId ? 'aria-current="page"' : ''}>
+      <span class="room-tile">${icon(roomGlyph(group, index))}</span>
+      <span class="room-row-label"><strong>${escape(group.name)}</strong><small>${group.members.length} 位 AI 角色</small></span>
+    </button>
+  `).join('');
+  const current = room();
+  $('#room-emblem').innerHTML = icon(roomGlyph(current));
+  $('#room-title').textContent = current.name;
+  $('#room-caption').textContent = `你与 ${current.members.length} 位 AI 角色`;
+}
+
+function renderConnection() {
+  const label = verified ? '已连接' : connection.key ? '已配置' : '待配置';
+  $('#connection').innerHTML = `
+    <span class="connection-icon">${icon('settings')}</span>
+    <span class="connection-info"><strong>模型连接</strong><small class="connection-state">
+      <i class="${connection.key ? 'ready' : ''}"></i>DeepSeek · ${label}
+    </small></span>
+    ${icon('chevronRight')}
+  `;
+}
+
+function renderMembers() {
+  const current = room();
+  $('#members').innerHTML = `
+    <div class="panel-heading">
+      <h2>群成员 <span>${current.members.length + 1}</span></h2>
+      ${iconButton('close-drawer', 'x', '关闭成员面板', 'mobile-only')}
+    </div>
+    <div class="members-body">
+      <div class="member-list">
+        <div class="member-row self">
+          ${avatar('me')} <span class="member-info"><strong>我</strong><small>群主</small></span>
+          <span class="self-tag">你</span>
+        </div>
+        ${current.members.map(member => `
+          <button type="button" class="member-row" data-action="edit-role" data-id="${escape(member.id)}"
+            title="编辑 ${escape(member.name)} 的角色">
+            ${avatar(member.appearance)}
+            <span class="member-info"><strong>${escape(member.name)}</strong><small>${escape(member.subtitle || '自定义角色')}</small></span>
+            <span class="edit-role-icon">${icon('pencil')}</span>
+          </button>
+        `).join('')}
+      </div>
+      <button type="button" class="add-role" data-action="add-role">${icon('plus')} 添加 AI 角色</button>
+      <section class="discussion">
+        <h3>${icon('sparkles')} AI 自由讨论</h3>
+        <p>让角色轮流接话，你可以随时加入。</p>
+        <label class="rounds">
+          <span>讨论轮数</span>
+          <span class="select-wrap">
+            <select id="rounds" aria-label="讨论轮数">
+              ${[1, 2, 3, 4, 5].map(round => `<option value="${round}" ${current.rounds === round ? 'selected' : ''}>${round} 轮</option>`).join('')}
+            </select>
+            ${icon('chevronDown')}
+          </span>
+        </label>
+        <button type="button" class="discussion-button" id="discussion-button" data-action="discuss"></button>
+        <p class="discussion-note" id="discussion-note"></p>
+      </section>
+    </div>
+  `;
+  updateControls();
+}
+
+function welcome() {
+  return `
+    <section class="welcome">
+      <div class="welcome-copy">
+        <div class="welcome-icon">${icon('messages')}</div>
+        <h3>今天聊点什么？</h3>
+        <p>把不同的角色拉进同一个聊天室。<br>抛出一个话题，看看灵感如何碰撞。</p>
+      </div>
+      <img class="welcome-art" src="${import.meta.env.BASE_URL}chat-bubbles.png" alt="" width="744" height="590" />
+    </section>
+    <section class="suggestions" aria-label="话题灵感">
+      <h3>试试这些话题</h3>
+      <div class="suggestion-grid">
+        ${suggestions.map((suggestion, index) => `
+          <button type="button" class="suggestion" data-action="suggestion" data-id="${index}">
+            <span class="suggestion-icon tone-${suggestion.color}">${icon(suggestion.icon)}</span>
+            <strong>${suggestion.title}</strong>
+            <small>${suggestion.caption}</small>
+          </button>
+        `).join('')}
+      </div>
+    </section>
+  `;
+}
+
+function renderMessage(message, live = false) {
+  if (message.kind === 'topic') {
+    return `<div class="topic-note">${icon('sparkles')}<span><b>讨论话题</b> ${escape(message.text)}</span></div>`;
+  }
+  const self = message.kind === 'me';
+  const timestamp = new Date(message.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+  const body = live ? '<span class="typing" aria-label="正在回复"><i></i><i></i><i></i></span>'
+    : self ? escape(message.text) : markdown.render(message.text);
+  return `
+    <article class="message ${self ? 'message-self' : ''}" ${live ? 'id="live-message"' : ''}>
+      ${avatar(self ? 'me' : message.appearance)}
+      <div class="message-content">
+        <header><strong>${escape(message.name)}</strong><time>${timestamp}</time></header>
+        <div class="message-body ${self || live ? 'plain-text' : ''}">${body}</div>
+        ${message.interrupted ? '<small class="interrupted">回复已停止</small>' : ''}
+      </div>
+    </article>
+  `;
+}
+
+function atBottom() {
+  return scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 100;
+}
+
+function renderChat(forceBottom = false) {
+  const pin = forceBottom || atBottom();
+  const current = room();
+  const live = job?.roomId === current.id ? job.live : null;
+  $('#chat').innerHTML = current.messages.length || live
+    ? `<div class="transcript">${current.messages.map(message => renderMessage(message)).join('')}${live ? renderMessage(live, true) : ''}</div>`
+    : welcome();
+  if (live?.text) $('#live-message .message-body').textContent = live.text;
+  if (pin) scroll.scrollTop = scroll.scrollHeight;
+}
+
+function renderError() {
+  const error = errors.get(room().id);
+  $('#chat-error').innerHTML = error
+    ? `<div class="chat-error" role="alert"><span>${escape(error.text)}</span><button type="button" data-action="retry">重试</button></div>`
+    : '';
+}
+
+function updateControls() {
+  const running = job?.roomId === room().id;
+  const button = $('#discussion-button');
+  if (button) {
+    button.dataset.action = running ? 'stop' : 'discuss';
+    button.innerHTML = running
+      ? `${icon('stop')} ${job.mode === 'discussion' ? '停止讨论' : '停止回复'}`
+      : `${icon('play')} 开始自由讨论`;
+    button.disabled = !running && room().members.length < 2;
+    $('#rounds').disabled = running;
+    $('#discussion-note').textContent = room().members.length < 2
+      ? '添加至少 2 位 AI 角色后开始。'
+      : '每轮每位 AI 角色发言一次。';
+  }
+  $('#stop-composer').hidden = !running;
+  composer.querySelector('.send').disabled = !draft.value.trim();
+}
+
+function renderWorkspace() {
+  renderRooms();
+  renderMembers();
+  renderConnection();
+  renderChat(true);
+  renderError();
+}
+
+function setDraft(text) {
+  draft.value = text;
+  drafts.set(room().id, text);
+  resizeDraft();
+  updateControls();
+}
+
+function resizeDraft() {
+  draft.style.height = 'auto';
+  draft.style.height = `${Math.min(136, draft.scrollHeight)}px`;
+}
+
+function closeMentions() {
+  mentionMenu.hidden = true;
+  mentionStart = -1;
+  $('#mention-button').setAttribute('aria-expanded', 'false');
+}
+
+function showMentions(query = '') {
+  const matches = room().members.filter(member => member.name.toLowerCase().includes(query.toLowerCase()));
+  mentionMenu.innerHTML = matches.length
+    ? matches.map(member => `
+      <button type="button" data-action="pick-mention" data-id="${escape(member.id)}">${avatar(member.appearance)} ${escape(member.name)}</button>
+    `).join('')
+    : '<span class="menu-empty">没有匹配的 AI 角色</span>';
+  mentionMenu.hidden = false;
+  $('#mention-button').setAttribute('aria-expanded', 'true');
+}
+
+function insertMention(member) {
+  if (!member) return;
+  const end = draft.selectionStart;
+  const start = mentionStart < 0 ? end : mentionStart;
+  const before = draft.value.slice(0, start);
+  const prefix = before && !/\s$/.test(before) ? ' ' : '';
+  const next = `${before}${prefix}@${member.name} `;
+  setDraft(next + draft.value.slice(end));
+  closeMentions();
+  draft.focus();
+  draft.setSelectionRange(next.length, next.length);
+}
+
+function inputChanged() {
+  drafts.set(room().id, draft.value);
+  resizeDraft();
+  updateControls();
+  const before = draft.value.slice(0, draft.selectionStart);
+  const match = before.match(/(?:^|\s|[，、。！？])@([^@\s]{0,24})$/u);
+  if (match) {
+    mentionStart = before.lastIndexOf('@');
+    showMentions(match[1]);
+  } else {
+    closeMentions();
+  }
+}
+
+function setDrawer(next) {
+  drawer = next;
+  app.dataset.drawer = drawer;
+}
+
+function switchRoom(roomId) {
+  if (roomId !== state.activeId) {
+    stopJob();
+    state.activeId = roomId;
+    persist();
+    closeMentions();
+    setDraft(drafts.get(roomId) ?? '');
+    renderWorkspace();
+  }
+  setDrawer('');
+}
+
+function openDialog(title, fields, { submit = '保存', onSubmit, danger = false } = {}) {
+  if (dialog.open) dialog.close();
+  dialog.innerHTML = `
+    <form class="dialog-form">
+      <div class="dialog-heading"><h2 id="dialog-title">${title}</h2>${iconButton('cancel-dialog', 'x', '关闭')}</div>
+      <div class="dialog-fields">${fields}</div>
+      <p class="form-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="secondary" data-action="cancel-dialog">取消</button>
+        <button type="submit" class="${danger ? 'danger-button' : 'primary'}">${submit}</button>
+      </div>
+    </form>
+  `;
+  const form = dialog.querySelector('form');
+  form.onsubmit = event => {
+    event.preventDefault();
+    const error = onSubmit?.(new FormData(form));
+    if (error) {
+      const target = form.querySelector('.form-error');
+      target.textContent = error;
+      target.hidden = false;
+    } else {
+      dialog.close();
+    }
+  };
+  dialog.querySelectorAll('[data-action="cancel-dialog"]').forEach(button => {
+    button.onclick = () => dialog.close();
+  });
+  dialog.showModal();
+}
+
+function roomDialog(existing) {
+  openDialog(existing ? '修改群名' : '新建群聊', `
+    <label class="field">群聊名称<input name="name" maxlength="32" required autofocus
+      value="${escape(existing?.name)}" placeholder="例如：周末灵感小组" /></label>
+  `, {
+    submit: existing ? '保存' : '创建群聊',
+    onSubmit(data) {
+      const name = data.get('name').trim();
+      if (!name) return '请输入群聊名称。';
+      if (existing) {
+        existing.name = name;
+        persist();
+        renderRooms();
+      } else {
+        const group = newRoom(name);
+        group.emblem = 'messages';
+        state.rooms.unshift(group);
+        switchRoom(group.id);
+        if (matchMedia('(max-width: 1060px)').matches) setDrawer('members');
+        else app.classList.remove('members-collapsed');
+        toast('群聊已创建，可以添加 AI 角色了。');
+      }
+    },
+  });
+}
+
+function deleteRoomDialog() {
+  const current = room();
+  openDialog('删除群聊', `<p class="dialog-description">删除「${escape(current.name)}」及这个群聊的全部聊天记录？</p>`, {
+    submit: '删除群聊',
+    danger: true,
+    onSubmit() {
+      stopJob();
+      state.rooms = state.rooms.filter(group => group.id !== current.id);
+      drafts.delete(current.id);
+      errors.delete(current.id);
+      if (!state.rooms.length) state.rooms.push(newRoom('新群聊'));
+      switchRoom(state.rooms[0].id);
+    },
+  });
+}
+
+function roleDialog(existing) {
+  const current = room();
+  const chosen = existing?.appearance ?? current.members.length % appearances.length;
+  openDialog(existing ? '编辑 AI 角色' : '添加 AI 角色', `
+    <fieldset class="avatar-picker">
+      <legend>角色头像</legend>
+      ${appearances.map((appearance, index) => `
+        <label title="${appearance.label}"><input type="radio" name="appearance" value="${index}"
+          aria-label="${appearance.label}" ${chosen === index ? 'checked' : ''}> ${avatar(index)}</label>
+      `).join('')}
+    </fieldset>
+    <label class="field">角色名称<input name="name" maxlength="24" required autofocus
+      value="${escape(existing?.name)}" placeholder="例如：小满"></label>
+    <label class="field">角色简介 <span class="optional">选填</span><input name="subtitle" maxlength="36"
+      value="${escape(existing?.subtitle)}" placeholder="例如：擅长提问的设计师"></label>
+    <label class="field">角色提示词<textarea name="prompt" rows="5" maxlength="8000" required
+      placeholder="描述角色的身份、观点和说话方式。">${escape(existing?.prompt)}</textarea></label>
+    ${existing ? `<button class="text-danger" type="button" data-action="remove-role">${icon('trash')} 移出群聊</button>` : ''}
+  `, {
+    submit: existing ? '保存角色' : '加入群聊',
+    onSubmit(data) {
+      const name = data.get('name').trim();
+      const prompt = data.get('prompt').trim();
+      if (!name || !prompt) return '请填写角色名称和提示词。';
+      if (name.includes('@')) return '角色名称不能包含 @。';
+      if (current.members.some(member => member.id !== existing?.id && member.name === name)) {
+        return '群里已经有同名角色，请换个名字。';
+      }
+      stopJob();
+      const fields = { name, prompt, subtitle: data.get('subtitle').trim(), appearance: Number(data.get('appearance')) };
+      if (existing) Object.assign(existing, fields);
+      else current.members.push({ ...fields, id: id() });
+      persist();
+      renderRooms();
+      renderMembers();
+    },
+  });
+  if (existing) {
+    dialog.querySelector('[data-action="remove-role"]').onclick = () => {
+      stopJob();
+      current.members = current.members.filter(member => member.id !== existing.id);
+      persist();
+      renderRooms();
+      renderMembers();
+      dialog.close();
+    };
+  }
+}
+
+function connectionDialog() {
+  openDialog('模型连接', `
+    <p class="dialog-description">${connection === localConnection && localConnection.key
+      ? '正在使用本机 iflow-agent 配置的 DeepSeek API Key。'
+      : '浏览器会直接调用 DeepSeek。手动填写的 API Key 仅在本页打开期间使用。'}</p>
+    <label class="field">API Key<input type="password" name="key" autocomplete="off" spellcheck="false"
+      ${connection.key ? '' : 'required'} placeholder="${connection.key ? '留空以使用当前密钥' : '输入 DeepSeek API Key'}"></label>
+    <label class="field">模型<input name="model" value="${escape(connection.model)}" maxlength="80" required></label>
+    ${localConnection.key && connection !== localConnection ? '<button type="button" class="subtle-button" data-action="reset-connection">恢复本机配置</button>' : ''}
+  `, {
+    submit: '保存连接',
+    onSubmit(data) {
+      const key = data.get('key').trim() || connection.key;
+      const model = data.get('model').trim();
+      if (!key || !model) return '请填写 API Key 和模型名称。';
+      if (key !== connection.key || model !== connection.model) {
+        stopJob();
+        connection = { key, model };
+        verified = false;
+      }
+      renderConnection();
+    },
+  });
+  const reset = dialog.querySelector('[data-action="reset-connection"]');
+  if (reset) reset.onclick = () => {
+    stopJob();
+    connection = localConnection;
+    verified = false;
+    renderConnection();
+    dialog.close();
+  };
+}
+
+function entry(kind, name, text, appearance) {
+  return { id: id(), kind, name, text, appearance, at: Date.now() };
+}
+
+function stopJob({ repaint = true } = {}) {
+  if (!job) return;
+  const current = state.rooms.find(group => group.id === job.roomId);
+  const live = job.live;
+  job.controller.abort();
+  job = null;
+  if (current && live?.text.trim()) {
+    current.messages.push({ ...live, text: live.text.trim(), interrupted: true });
+    persist();
+  }
+  if (repaint) {
+    renderChat();
+    updateControls();
+  }
+}
+
+async function run(current, speakers, mode) {
+  errors.delete(current.id);
+  const task = {
+    roomId: current.id,
+    mode,
+    controller: new AbortController(),
+    live: null,
+  };
+  job = task;
+  const settings = connection;
+  let turn = 0;
+  try {
+    for (; turn < speakers.length; turn += 1) {
+      const member = current.members.find(role => role.id === speakers[turn]);
+      if (!member) continue;
+      const live = entry('assistant', member.name, '', member.appearance);
+      task.live = live;
+      $('#announcement').textContent = `${member.name} 正在回复`;
+      renderChat();
+      renderError();
+      updateControls();
+      const text = await streamReply(settings, current, member, mode, task.controller.signal, content => {
+        if (job !== task) return;
+        live.text = content;
+        const body = $('#live-message .message-body');
+        if (body) {
+          const pin = atBottom();
+          body.textContent = content;
+          if (pin) scroll.scrollTop = scroll.scrollHeight;
+        }
+      });
+      if (job !== task) return;
+      current.messages.push({ ...live, text });
+      task.live = null;
+      verified = true;
+      persist();
+      renderConnection();
+    }
+  } catch (error) {
+    if (job !== task) return;
+    errors.set(current.id, {
+      text: error.name === 'TimeoutError' ? '等待 DeepSeek 回复超时，请重试。' : error.message,
+      speakers: speakers.slice(turn),
+      mode,
+    });
+  } finally {
+    if (job === task) {
+      job = null;
+      $('#announcement').textContent = 'AI 已结束发言';
+      renderChat();
+      renderError();
+      updateControls();
+    }
+  }
+}
+
+function ensureConnection() {
+  if (connection.key) return true;
+  connectionDialog();
+  return false;
+}
+
+function sendMessage() {
+  const text = draft.value.trim();
+  if (!text || !ensureConnection()) return;
+  const current = room();
+  if (!current.members.length) {
+    roleDialog();
+    return;
+  }
+  const mentioned = mentionedMembers(text, current.members);
+  const speakers = mentioned.length ? mentioned : current.members;
+  stopJob({ repaint: false });
+  current.messages.push(entry('me', '我', text, 'me'));
+  persist();
+  closeMentions();
+  setDraft('');
+  renderChat(true);
+  void run(current, speakers.map(member => member.id), 'reply');
+}
+
+function discuss() {
+  const current = room();
+  if (current.members.length < 2 || !ensureConnection()) return;
+  const speakers = Array.from({ length: current.rounds }, () => current.members.map(member => member.id)).flat();
+  const start = () => {
+    renderChat(true);
+    void run(current, speakers, 'discussion');
+    setDrawer('');
+  };
+  if (current.messages.length) {
+    start();
+  } else {
+    openDialog('开始自由讨论', `
+      <label class="field">讨论话题<textarea name="topic" rows="4" maxlength="6000" required autofocus
+        placeholder="例如：聊一聊没有算法推荐的一天会是什么样。">${escape(draft.value.trim())}</textarea></label>
+      <p class="dialog-description">角色会围绕话题轮流接话，共 ${current.rounds} 轮。</p>
+    `, {
+      submit: '开始讨论',
+      onSubmit(data) {
+        const topic = data.get('topic').trim();
+        if (!topic) return '请输入讨论话题。';
+        current.messages.push(entry('topic', '讨论话题', topic));
+        if (draft.value.trim() === topic) setDraft('');
+        persist();
+        start();
+      },
+    });
+  }
+}
+
+const actions = {
+  'new-room': () => roomDialog(),
+  'rename-room': () => roomDialog(room()),
+  'delete-room': deleteRoomDialog,
+  'switch-room': switchRoom,
+  'rooms-drawer': () => setDrawer('rooms'),
+  'members-drawer': () => {
+    if (matchMedia('(max-width: 1060px)').matches) setDrawer(drawer === 'members' ? '' : 'members');
+    else app.classList.toggle('members-collapsed');
+  },
+  'close-drawer': () => setDrawer(''),
+  'room-menu': () => { roomMenu.hidden = !roomMenu.hidden; },
+  'add-role': () => roleDialog(),
+  'edit-role': roleId => roleDialog(room().members.find(member => member.id === roleId)),
+  'connection': connectionDialog,
+  'suggestion': index => {
+    setDraft(suggestions[index].prompt);
+    draft.focus();
+  },
+  'mention': () => {
+    if (mentionMenu.hidden) showMentions();
+    else closeMentions();
+  },
+  'pick-mention': roleId => insertMention(room().members.find(member => member.id === roleId)),
+  'discuss': discuss,
+  'stop': () => stopJob(),
+  'retry': () => {
+    const current = room();
+    const error = errors.get(current.id);
+    if (error && ensureConnection()) void run(current, error.speakers, error.mode);
+  },
+};
+
+app.addEventListener('click', event => {
+  const button = event.target.closest('[data-action]');
+  if (!button || dialog.contains(button)) return;
+  if (button.dataset.action !== 'room-menu') roomMenu.hidden = true;
+  actions[button.dataset.action]?.(button.dataset.id);
+});
+
+document.addEventListener('click', event => {
+  if (!event.target.closest('.mention-anchor') && event.target !== draft) closeMentions();
+  if (!event.target.closest('.menu-anchor')) roomMenu.hidden = true;
+});
+
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || dialog.open) return;
+  closeMentions();
+  roomMenu.hidden = true;
+  setDrawer('');
+});
+
+app.addEventListener('change', event => {
+  if (event.target.id !== 'rounds') return;
+  room().rounds = Number(event.target.value);
+  persist();
+});
+
+composer.addEventListener('submit', event => {
+  event.preventDefault();
+  sendMessage();
+});
+
+draft.addEventListener('input', inputChanged);
+draft.addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  const first = !mentionMenu.hidden && mentionStart >= 0 && mentionMenu.querySelector('button');
+  if (first) first.click();
+  else sendMessage();
+});
+
+renderWorkspace();
+resizeDraft();
